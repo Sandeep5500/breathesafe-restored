@@ -2,6 +2,8 @@ import React from "react";
 import "./App.css";
 import { Grommet, Box, Text, Menu } from "grommet";
 import { MapLocation } from "grommet-icons";
+import { anomalyConfig } from "./config";
+import { detectAnomalies } from "./anomaly/detector";
 
 class App extends React.Component {
   constructor() {
@@ -12,7 +14,9 @@ class App extends React.Component {
       customSelected: false,
       predictedPPM: null,
       showPredictionAlert: false,
-      historicalData: []
+      historicalData: [],
+      anomalyScore: 0,
+      isAnomaly: false
     };
   }
   decideColor(value) {
@@ -120,11 +124,27 @@ class App extends React.Component {
     const timeOfDayFactor = this.getTimeOfDayFactor();
     const predictedPPM = Math.round(basePrediction * timeOfDayFactor);
 
-    // Check if prediction exceeds thresholds
-    const showAlert = predictedPPM > 2000;
+    // Isolation Forest early-warning pass. The forest scores the most recent
+    // reading against learned patterns; an anomalous upward excursion flags
+    // hazardous air up to forecastHorizonHours ahead of it turning toxic.
+    let isAnomaly = false;
+    let anomalyScore = 0;
+    let earlyWarning = false;
+    if (anomalyConfig.enabled && anomalyConfig.algorithm === "isolation-forest") {
+      const result = detectAnomalies(historicalData, anomalyConfig);
+      isAnomaly = result.isAnomaly;
+      anomalyScore = result.anomalyScore;
+      earlyWarning = result.earlyWarning;
+    }
+
+    // Alert if either the smoothed forecast is high or the forest raises an
+    // early warning of an anomalous upward trend.
+    const showAlert = predictedPPM > 2000 || earlyWarning;
 
     this.setState({
       predictedPPM,
+      isAnomaly,
+      anomalyScore,
       showPredictionAlert: showAlert
     });
   }
@@ -357,16 +377,26 @@ class App extends React.Component {
               }}
             >
               <Text weight="bold" size="medium">
-                ⚠️ Prediction Alert
+                {this.state.isAnomaly ? "⚠️ Anomaly Early-Warning" : "⚠️ Prediction Alert"}
               </Text>
               <Text size="small" margin={{ top: "small" }}>
                 {this.state.predictedPPM > 3000
-                  ? "Very high air pollution expected in the next hour. Stay indoors!"
-                  : "Elevated air pollution expected in the next hour. Consider staying indoors."}
+                  ? "Very high air pollution expected within the next " +
+                    anomalyConfig.forecastHorizonHours +
+                    " hours. Stay indoors!"
+                  : "Elevated air pollution expected within the next " +
+                    anomalyConfig.forecastHorizonHours +
+                    " hours. Consider staying indoors."}
               </Text>
               <Text size="small" margin={{ top: "xsmall" }}>
                 Predicted PPM: {this.state.predictedPPM}
               </Text>
+              {this.state.isAnomaly && (
+                <Text size="xsmall" margin={{ top: "xsmall" }}>
+                  Isolation Forest anomaly score:{" "}
+                  {this.state.anomalyScore.toFixed(2)}
+                </Text>
+              )}
             </Box>
           )}
           <Box
